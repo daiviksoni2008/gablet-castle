@@ -53,31 +53,60 @@ export default function App() {
   const [room, setRoom] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [socketConnected, setSocketConnected] = useState(false);
   const [muted, setMuted] = useState(localStorage.getItem('arena-muted') === 'true');
   const [confirm, setConfirm] = useState(false);
   const socketRef = useRef(null);
 
   useEffect(() => {
     localStorage.setItem('arena-player-id', uid);
-    const socket = io(import.meta.env.VITE_SOCKET_URL || undefined, {
+    const socketUrl = import.meta.env.VITE_SOCKET_URL?.trim();
+    if (import.meta.env.PROD && !socketUrl) {
+      setError('Multiplayer server URL is missing. Set VITE_SOCKET_URL in Vercel to your deployed Socket.IO server, then redeploy.');
+      return;
+    }
+
+    const socket = io(socketUrl || undefined, {
       auth: { playerId: uid },
     });
     socketRef.current = socket;
-    socket.on('room:created', ({ code }) => enterRoom(code));
+    socket.on('room:created', ({ code }) => {
+      setLoading(false);
+      enterRoom(code);
+    });
     socket.on('room:update', (value) => {
+      setLoading(false);
       setRoom(value);
       if (value?.status === 'TERMINATED') setView('closed');
       else if (value?.status === 'PLAYING' || value?.status === 'FINISHED') setView('game');
       else setView('lobby');
     });
-    socket.on('room:error', (message) => setError(message));
+    socket.on('room:error', (message) => {
+      setLoading(false);
+      setError(message);
+    });
     const savedRoom = localStorage.getItem('arena-room');
     const savedName = localStorage.getItem('arena-name');
     socket.on('connect', () => {
+      setSocketConnected(true);
+      setLoading(false);
+      setError('');
       if (savedRoom && savedName) {
         setName(savedName);
         enterRoom(savedRoom);
       }
+    });
+    socket.on('disconnect', (reason) => {
+      setSocketConnected(false);
+      setLoading(false);
+      if (reason !== 'io client disconnect') {
+        setError('Connection to the multiplayer server was lost. Reconnecting…');
+      }
+    });
+    socket.on('connect_error', () => {
+      setSocketConnected(false);
+      setLoading(false);
+      setError('Cannot reach the multiplayer server. Check that it is running and that VITE_SOCKET_URL in Vercel is its public HTTPS URL.');
     });
     return () => socket.disconnect();
   }, [uid]);
@@ -102,12 +131,13 @@ export default function App() {
   async function handleCreate() {
     const clean = validateName();
     if (!clean || !uid) return;
+    if (!socketRef.current?.connected) {
+      setError('Not connected to the multiplayer server yet.');
+      return;
+    }
     setLoading(true); setError('');
-    try {
-      socketRef.current?.emit('room:create', { name: clean });
-      playTone('join', muted);
-    } catch (e) { setError(e.message); }
-    setLoading(false);
+    socketRef.current.emit('room:create', { name: clean });
+    playTone('join', muted);
   }
 
   async function handleJoin() {
@@ -117,14 +147,15 @@ export default function App() {
       setError('Room code must be exactly 5 digits.');
       return;
     }
+    if (!socketRef.current?.connected) {
+      setError('Not connected to the multiplayer server yet.');
+      return;
+    }
     setLoading(true); setError('');
-    try {
-      socketRef.current?.emit('room:join', { code: joinCode, name: clean });
-      setRoomCode(joinCode);
-      localStorage.setItem('arena-room', joinCode);
-      playTone('join', muted);
-    } catch (e) { setError(e.message); }
-    setLoading(false);
+    socketRef.current.emit('room:join', { code: joinCode, name: clean });
+    setRoomCode(joinCode);
+    localStorage.setItem('arena-room', joinCode);
+    playTone('join', muted);
   }
 
   function copyCode() {
@@ -184,7 +215,9 @@ export default function App() {
           {view === 'home' && (
             <motion.div className="home-grid" key="home" initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
               <section className="hero">
-                <div className="online-pill"><i /> Online Multiplayer</div>
+                <div className={`online-pill ${socketConnected ? '' : 'offline'}`}>
+                  <i /> {socketConnected ? 'Multiplayer server connected' : 'Multiplayer server offline'}
+                </div>
                 <Logo />
                 <h1>GABLET <span>CASTLE</span></h1>
                 <p>Play with your friends anywhere, anytime.</p>
@@ -197,7 +230,7 @@ export default function App() {
 
                 {view === 'home' && joinCode === '' ? (
                   <>
-                    <button className="primary-button" onClick={handleCreate} disabled={loading}>
+                    <button className="primary-button" onClick={handleCreate} disabled={loading || !socketConnected}>
                       {loading ? <span className="spinner" /> : <Users />} CREATE ROOM
                     </button>
                     <button className="secondary-button" onClick={() => setJoinCode(' ')}>JOIN ROOM</button>
@@ -208,7 +241,7 @@ export default function App() {
                     <input id="code" className="code-input" value={joinCode.trim()} inputMode="numeric" maxLength={5}
                       onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, '').slice(0, 5))}
                       placeholder="12345" />
-                    <button className="primary-button" onClick={handleJoin} disabled={loading}>
+                    <button className="primary-button" onClick={handleJoin} disabled={loading || !socketConnected}>
                       JOIN ROOM
                     </button>
                     <button className="text-button" onClick={() => { setJoinCode(''); setError(''); }}>Back</button>
